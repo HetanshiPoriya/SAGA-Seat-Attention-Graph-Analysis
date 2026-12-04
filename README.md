@@ -38,6 +38,8 @@ clean frame, everything displayed or saved is already anonymised.*
 | **Objects** | phone / paper-chit detection tied to a *hand*, and objects that move between two seats |
 | **Evidence** | 30 s rolling RAM buffer; on an alert, a short clip with faces mosaiced and skeletons drawn |
 | **Learned layer** | a GRU trained only on normal behaviour; it can strengthen or damp a rule, never alert alone. **Measured and left disabled** — see below |
+| **Human feedback** | confirm / dismiss on the dashboard retunes that rule's weight — bounded to ×0.4–×1.3, so feedback can quiet a rule but **never switch one off** |
+| **Robustness** | a camera that drops frames is retried and reopened instead of ending the session; CLAHE kicks in only when the room is measurably dim |
 
 ## How it fits together
 
@@ -59,6 +61,8 @@ flowchart LR
     GRU -. scales weights, never alerts .-> RISK
     RISK --> DASH[Dashboard<br/>hall map, reasons, feedback]
     RISK --> EV[Evidence clip<br/>faces masked, audited]
+    DASH -. confirm / dismiss .-> TUNE[Rule tuning<br/>bounded x0.4-x1.3]
+    TUNE -. retunes .-> RULES
 ```
 
 Raw frames never leave the machine: only keypoints and features flow onward, and the single
@@ -77,7 +81,17 @@ detector jitter sampled from 14 real clips.
 | phone-in-lap, object-in-hand, chit-pass | **1.00** detected and alerted |
 | false alerts on students who did nothing | **0.63 / student-hour** |
 | object detector (fine-tuned YOLO11n) | phone AP@50 **0.81**, chit **0.64** |
+| low light (×0.12 brightness) | **60/60 students still found**; phantom detections cut from +17 to +3 by CLAHE |
 | throughput | ~5 FPS pose, ~3 FPS with objects, CPU-only laptop |
+
+Every number above is reproducible from the repo:
+
+```powershell
+python scripts\simulate.py        # behaviour detection + false alarms
+python scripts\eval_objects.py    # object detector, incl. full-frame vs hand-ROI
+python scripts\eval_temporal.py   # rules alone vs rules + learned layer
+python scripts\eval_lowlight.py   # low-light enhancement
+```
 
 **What these numbers are not.** No real exam footage has ever been through this system — the
 behaviour numbers come from injection into synthetic and stock-video tracks, and the detector is
@@ -94,19 +108,52 @@ documented rather than buried:
   off**: it removed ~3 false alerts across 6.4 clean student-hours but silenced 19% of genuine
   behaviours. Shipping it would have looked better on paper (precision 0.56 → 0.68) and been worse
   in practice.
+- Low light does **not** hide students (60/60 found at 12% brightness) — it makes the detector
+  *invent* them. That inverted the point of the feature: CLAHE is kept because it removes 43 of 46
+  phantom detections, not because it recovers anyone.
 
-See [docs/FINDINGS.md](docs/FINDINGS.md) for the full list, including how the face masking is
-verified (the obvious metric is the wrong one).
+**The recurring lesson, three times over: a number that moves is not the number that matters.**
+Face masking "failed" under variance, which a mosaic preserves by design. The temporal model
+"passed" on recall while suppressing a quarter of the alerts. CLAHE "lost 43 detections" that were
+phantoms. Each time the code was fine and the *measurement* was wrong.
+
+See [docs/FINDINGS.md](docs/FINDINGS.md) for all twelve findings, with the numbers behind each.
 
 ## Try it
 
 ```powershell
-python scripts\demo.py --check     # is this machine ready?
+python scripts\demo.py --check     # is this machine ready? (weights, webcam, imports)
 python scripts\demo.py             # webcam + dashboard + clips, one command
 python scripts\dashboard.py --demo # no camera needed: scripted 15-seat class
 ```
 
-Then open <http://127.0.0.1:8000>.
+Then open <http://127.0.0.1:8000>. Afterwards:
+
+```powershell
+python scripts\report.py           # post-exam report, including the alerts you dismissed
+python scripts\retention.py --days 30 --dry-run   # evidence clip retention
+```
+
+## Project status
+
+Built phase by phase; each phase was evaluated before the next began.
+
+| phase | | notes |
+|---|---|---|
+| P0–P1 pose, seats, head angle | done | seat labels survive tracker ID switches |
+| P2 baselines + rules | done | explainable YAML, sandboxed expressions |
+| P3 dashboard | done | FastAPI + WebSocket, no build step |
+| P4 Seat Attention Graph | done | the headline idea: who looks at whom |
+| P5 objects + transfer | done | detector trained; does not transfer to unseen cameras yet |
+| P6 evidence + privacy | done | masking verified by colour-count, not variance |
+| P7 temporal model | done | **measured, left disabled** — it silenced real alerts |
+| P8 robustness | partial | camera dropouts + low light done; fairness table not done |
+| P9 polish | partial | feedback loop, demo, report done; Docker not done |
+
+**Known gaps, stated plainly:** no real exam footage has ever been processed, so the false-alarm
+rate comes from injection into synthetic and stock-video tracks; the object detector is weak on
+cameras it was not trained on; the dashboard has no authentication; MinIO and PostgreSQL from the
+design are stood in for by a local folder and SQLite.
 
 ## Credits and data
 
@@ -280,13 +327,58 @@ only through `/api/clips/{id}`, and **every view is written to the `clip_view` a
 Deleted clips stop being served. `--no-blur` exists for local debugging and should never be used for
 anything that leaves the machine.
 
+## P7 — Temporal model (built, measured, disabled)
+
+```powershell
+python scripts\train_temporal.py --sessions 5 --epochs 12   # normal behaviour only, no labels
+python scripts\eval_temporal.py --seeds 8                   # rules alone vs rules + model
+```
+
+A 2-layer GRU learns to predict the next feature vector of a *normal* student; anything it cannot
+predict is "surprising". It never alerts on its own — structurally, not by configuration: it can
+only scale the weight of events the rules already produced, and with no model loaded the multiplier
+is exactly 1.0. Training uses seeds 100+, evaluation seeds 0+, so the two never overlap.
+
+It is **off** (`temporal.enabled: false`): across 6.4 clean student-hours it removed ~3 false
+alerts while silencing 19% of genuine behaviours. Running `eval_temporal.py` regenerates that
+comparison into `outputs\p7_eval\report.md`; the conclusion is written up in
+[docs/FINDINGS.md](docs/FINDINGS.md).
+
+## P8 — Robustness
+
+```powershell
+python scripts\run_seats.py --source 0 --auto-seats 30 --enhance auto --camera-gap 30
+python scripts\eval_lowlight.py            # measures what CLAHE actually does
+```
+
+`--enhance auto` (the default) measures frame brightness and applies CLAHE only in a dim room.
+A live camera that stops delivering frames is retried and reopened for `--camera-gap` seconds
+before the run ends, so a USB hiccup becomes a visible coverage gap instead of a stopped session;
+a video file that ends still just ends.
+
+## P9 — Feedback, demo and reporting
+
+```powershell
+python scripts\demo.py --check    # readiness: weights, imports, webcam
+python scripts\demo.py            # the whole system, one command
+python scripts\report.py          # post-exam report (includes dismissed alerts)
+python scripts\retention.py --days 30
+```
+
+Confirm / dismiss on the dashboard retunes that rule's weight, with limits that matter: bounded to
+×0.4–×1.3, nothing moves until a rule has three verdicts, every verdict is logged with a timestamp,
+and `reset()` undoes it. **Feedback can quiet a rule; it can never switch one off** — otherwise an
+invigilator having a bad day could blind the system. Adjustments are visible in the dashboard's
+rule-tuning panel. Tuning state lives in `outputs/rule_tuning.json`; delete it to undo everything.
+
 Tests: `python -m pytest -q`
 
 ## Layout
 
 ```
 config.py                       paths (data root outside repo)
-edge/ingest/sources.py          open webcam/video, model weights location
+edge/ingest/                    sources.py (open webcam/video, weights location),
+                                source.py (camera that survives dropouts), enhance.py (low-light CLAHE)
 edge/perception/                pose_tracker.py (YOLO pose + BoT-SORT), botsort.yaml,
                                 head_pose.py (geometric yaw/pitch + torso features),
                                 objects.py (hand/lap-ROI detector + object tracker),
@@ -298,14 +390,19 @@ edge/viz.py                     overlay drawing
 reasoner/                       baseline.py (per-seat median/MAD, rolling recent direction),
                                 rules/ (safe YAML rule engine), sag.py (Seat Attention Graph),
                                 transfer.py (object passed between seats), risk.py,
+                                temporal.py (learned layer, never alerts alone),
+                                feedback.py (confirm/dismiss retunes rule weights),
                                 store.py (SQLite + feedback), reasoner.py (+ despike filter)
 api/                            live.py (shared hall state), app.py (FastAPI + WebSocket), static/index.html
 ml/datasets/                    cctv_exam.py (D1 loader), objects.py (YOLO export -> SAGA classes)
 ml/injection/                   session.py (real CSV / synthetic class), inject.py (behaviours + ground truth),
                                 bootstrap.py (real-track bootstrap, real detector jitter)
 ml/eval/                        d1_posture.py, injection_eval.py (recall, FA/student-hour, sweeps)
-scripts/                        inspect_d1, run_pose, calibrate, run_seats, eval_d1, replay, simulate,
-                                dashboard, train_objects, eval_objects, retention
+ml/temporal/                    features.py (2 s windows), model.py (GRU forecaster + calibration)
+scripts/                        demo, run_seats, calibrate, dashboard, report, retention,
+                                simulate, eval_objects, eval_temporal, eval_lowlight, eval_d1,
+                                train_objects, train_temporal, make_assets, replay, run_pose, inspect_d1
+docs/                           FINDINGS.md (what was measured, including the inconvenient results)
 tests/                          core regression tests (pytest)
 models/  outputs/               weights / generated files (gitignored)
 ```
