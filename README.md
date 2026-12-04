@@ -37,7 +37,7 @@ clean frame, everything displayed or saved is already anonymised.*
 | **Seat Attention Graph** | desk-level glances become directed edges; one-way copying, mutual orientation, attention hubs |
 | **Objects** | phone / paper-chit detection tied to a *hand*, and objects that move between two seats |
 | **Evidence** | 30 s rolling RAM buffer; on an alert, a short clip with faces mosaiced and skeletons drawn |
-| **Learned layer** | a GRU trained only on normal behaviour; it can strengthen or damp a rule, never alert alone |
+| **Learned layer** | a GRU trained only on normal behaviour; it can strengthen or damp a rule, never alert alone. **Measured and left disabled** — see below |
 
 ## How it fits together
 
@@ -89,6 +89,11 @@ documented rather than buried:
 - The first detector trained with `phone` and `chit` labels silently swapped, because the training
   framework resolves a linked directory back to the original labels. It is caught now by a check
   that fails loudly, and the corrected numbers are the ones above.
+
+- The learned temporal layer (P7) was built, evaluated against the rules alone, and **switched
+  off**: it removed ~3 false alerts across 6.4 clean student-hours but silenced 19% of genuine
+  behaviours. Shipping it would have looked better on paper (precision 0.56 → 0.68) and been worse
+  in practice.
 
 See [docs/FINDINGS.md](docs/FINDINGS.md) for the full list, including how the face masking is
 verified (the obvious metric is the wrong one).

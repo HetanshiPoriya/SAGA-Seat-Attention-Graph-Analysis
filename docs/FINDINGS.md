@@ -127,7 +127,34 @@ model can only scale the weight of events the *rules* already produced, and its 
 output carries weight 0. With no model loaded the multiplier is exactly 1.0, so disabling it cannot
 change a rule decision. A configuration flag would have been easier to get wrong.
 
-## 10. Known limitations, stated plainly
+## 10. The learned temporal layer was built, measured, and switched off
+
+A 2-layer GRU trained on normal behaviour only (153k windows), scoring how surprising each 2 s
+window is, used to scale the weight of rule events. Evaluated on sessions it had never seen
+(training seeds 100+, evaluation seeds 0+), 8 sessions x 15 seats x 15 min:
+
+| | recall | alert recall | clean false alerts / student-h | precision |
+|---|---|---|---|---|
+| rules only | 0.938 | 0.738 | 0.469 | 0.557 |
+| rules + temporal | 0.938 | **0.550** | 0.000 | 0.682 |
+
+It removed ~3 false alerts across 6.4 clean student-hours and silenced **19% of genuine
+behaviours** on the way. Precision rose — but precision always rises when alerts are suppressed,
+which is exactly why it is the wrong headline metric here. The layer stays `enabled: false`.
+
+Two process notes, both mistakes worth keeping:
+
+- **The first version of the pass rule printed ENABLE.** It checked `recall` (did the rule fire)
+  but not `alert_recall` (did it reach the invigilator). A detection nobody sees is a miss. The
+  rule now checks both, and refuses to give any verdict below 6 clean student-hours.
+- **The first result was one alert.** At 3 sessions there were only 1.8 clean student-hours, so
+  "0.556 -> 0.000 false alerts" was a single event. The script now reports "underpowered" instead
+  of a verdict at that scale.
+
+Scoring every seat on every frame also cost 10-20x the entire rule stack; at ~2 Hz
+(`score_every: 5`) the measurement is unchanged and sessions run 5x faster.
+
+## 11. Known limitations, stated plainly
 
 - **No real exam footage has been processed.** Every behaviour number comes from injection into
   synthetic sessions or stock-video tracks. The true false-alarm rate in a real hall is unknown.
