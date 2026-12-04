@@ -59,8 +59,14 @@ def build_windows(args, calib_s: float) -> tuple[np.ndarray, list[str]]:
     return np.concatenate(chunks), notes
 
 
+def log(msg: str) -> None:
+    """Print and flush. Redirected stdout is block-buffered, so an unflushed training run looks
+    identical to a hung one — which cost ~90 minutes of wall clock once."""
+    print(msg, flush=True)
+
+
 def main():
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
     ap = argparse.ArgumentParser()
     ap.add_argument("--features", help="glob of real features CSVs to train on instead of synthetic")
     ap.add_argument("--sessions", type=int, default=8)
@@ -74,15 +80,20 @@ def main():
     ap.add_argument("--stride", type=int, default=2, help="window stride (1 = every frame)")
     ap.add_argument("--val-frac", type=float, default=0.15)
     ap.add_argument("--out", default=str(MODELS / "temporal.pt"))
+    ap.add_argument("--threads", type=int, default=4,
+                    help="torch CPU threads; keep modest — oversubscription stalls training on Windows")
     args = ap.parse_args()
 
+    torch.set_num_threads(max(1, args.threads))
     t0 = time.perf_counter()
+    log(f"building windows (torch threads {torch.get_num_threads()}) ...")
     data, notes = build_windows(args, args.calib)
     rng = np.random.default_rng(0)
     rng.shuffle(data)
     n_val = int(len(data) * args.val_frac)
     val, train = data[:n_val], data[n_val:]
-    print(f"{len(train)} training windows, {len(val)} validation ({N_FEATURES} features x {WINDOW} frames)")
+    log(f"{len(train)} training windows, {len(val)} validation "
+        f"({N_FEATURES} features x {WINDOW} frames) in {time.perf_counter() - t0:.0f}s")
 
     # Features vary in how noisy they are; weight the loss by 1/variance so the model is not
     # dominated by the jumpiest channel (yaw_z on a profile seat, say).
@@ -103,21 +114,30 @@ def main():
         model.train()
         perm = torch.randperm(len(train_t))
         total = 0.0
-        for i in range(0, len(perm), args.batch):
+        n_batches = (len(perm) + args.batch - 1) // args.batch
+        epoch_t = time.perf_counter()
+        for b, i in enumerate(range(0, len(perm), args.batch)):
             batch = train_t[perm[i:i + args.batch]]
             loss = prediction_error(model, batch, weights).mean()
             opt.zero_grad()
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             opt.step()
-            total += float(loss) * len(batch)
+            total += float(loss.detach()) * len(batch)
+            if b and b % 200 == 0:
+                log(f"    epoch {epoch + 1} batch {b}/{n_batches} "
+                    f"({(time.perf_counter() - epoch_t) / b * 1000:.0f} ms/batch)")
         sched.step()
         model.eval()
         with torch.no_grad():
             v = float(prediction_error(model, val_t, weights).mean()) if n_val else float("nan")
-        print(f"  epoch {epoch + 1:3}/{args.epochs}  train {total / len(train_t):.4f}  val {v:.4f}")
+        log(f"  epoch {epoch + 1:3}/{args.epochs}  train {total / len(train_t):.4f}  val {v:.4f}  "
+            f"({time.perf_counter() - epoch_t:.0f}s)")
         if v == v and v < best:
             best, best_state = v, {k: t.clone() for k, t in model.state_dict().items()}
+            # checkpoint every improvement: stopping the run must not throw the work away
+            torch.save({"state": best_state, "arch": arch, "epoch": epoch + 1, "val": best},
+                       Path(args.out).with_suffix(".ckpt"))
     if best_state:
         model.load_state_dict(best_state)
 
