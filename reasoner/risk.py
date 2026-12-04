@@ -34,6 +34,7 @@ class Alert:
     t: float
     reasons: list[str]
     related: list[str] = field(default_factory=list)  # other seats named in the reasons (SAG)
+    rules: list[str] = field(default_factory=list)    # rule ids behind the reasons, for feedback
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
 
 
@@ -82,5 +83,7 @@ class RiskScorer:
         rising = level in ("amber", "red") and (prev not in LEVELS or LEVELS.index(level) > LEVELS.index(prev))
         if rising:
             related = sorted({r for e in s.events for r in e.related})
-            return Alert(seat, level, round(s.risk, 3), round(s.obs, 3), t, [e.message for e in s.events], related)
+            rules = list(dict.fromkeys(e.rule_id for e in s.events))
+            return Alert(seat, level, round(s.risk, 3), round(s.obs, 3), t,
+                         [e.message for e in s.events], related, rules)
         return None

@@ -24,7 +24,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from config import OUTPUTS  # noqa: E402
 from edge.calibration.seat_lock import SeatLocker  # noqa: E402
 from edge.calibration.seatmap import AutoSeatBuilder, SeatMap  # noqa: E402
-from edge.ingest.sources import open_source, resolve_model, source_name  # noqa: E402
+from edge.ingest.enhance import Enhancer  # noqa: E402
+from edge.ingest.source import FrameSource  # noqa: E402
+from edge.ingest.sources import resolve_model, source_name  # noqa: E402
 from edge.perception.head_pose import body_features, hand_features, head_pose  # noqa: E402
 from edge.perception.interaction import EMPTY as NO_OBJECT  # noqa: E402
 from edge.perception.interaction import seat_object_rows  # noqa: E402
@@ -120,6 +122,10 @@ def main():
     ap.add_argument("--evidence-sample-at", type=float, metavar="SECONDS",
                     help="cut one clip at this session time whether or not an alert fires — to check "
                          "what evidence clips look like (faces masked, skeleton) before relying on them")
+    ap.add_argument("--enhance", choices=["off", "auto", "on"], default="auto",
+                    help="low-light CLAHE: auto applies it only when the room is dim (P8)")
+    ap.add_argument("--camera-gap", type=float, default=30.0,
+                    help="seconds a live camera may be missing before the run stops (P8)")
     ap.add_argument("--blur-video", action="store_true",
                     help="mask every face in the frame before anything is drawn, shown or saved — "
                          "use for footage you will share (README, slides, a projector)")
@@ -145,7 +151,8 @@ def main():
         obj_tracker = ObjectTracker()
         print(f"objects: {args.obj_model} -> classes {sorted(set(detector.map.values())) or '(none mapped!)'}"
               f"{' (full frame)' if args.obj_full_frame else ' on hand/lap ROIs'}")
-    cap = open_source(args.source)
+    cap = FrameSource(args.source, max_gap_s=args.camera_gap)
+    enhancer = Enhancer(args.enhance)
     src_fps = cap.get(cv2.CAP_PROP_FPS) or 30
     live = args.source.isdigit()  # webcam: real time (processing fps < camera fps); file: frame time
     stamp = f"{source_name(args.source)}_{time.strftime('%Y%m%d_%H%M%S')}"
@@ -201,6 +208,7 @@ def main():
         if not ok:
             break
         t0 = time.perf_counter()
+        frame = enhancer(frame)   # P8: lift contrast when the room is dim, before anything sees it
         t_now = (t0 - t_start) if live else n / src_fps
         people = tracker(frame)
         if args.blur_video:   # pose has already run on the clean frame; everything after this is masked
@@ -294,7 +302,8 @@ def main():
             if reasoner:
                 out = reasoner.step(t_now, rows)
                 if live_state:
-                    live_state.update(t_now, reasoner, rows, out, fps=fps_ema, people=len(people))
+                    live_state.update(t_now, reasoner, rows, out, fps=fps_ema, people=len(people),
+                                      camera=cap.health)
                 for e in out.events:
                     store.add_event(session_id, e)
                     feed.append(f"[{t_now:5.0f}s] {e.seat}: {e.message}")
@@ -327,7 +336,14 @@ def main():
 
         dt = time.perf_counter() - t0
         fps_ema = 1 / dt if fps_ema is None else 0.9 * fps_ema + 0.1 / dt
-        hud(frame, [f"FPS {fps_ema:5.1f} ({tracker.device})", status])
+        health = cap.health
+        hud_lines = [f"FPS {fps_ema:5.1f} ({tracker.device})", status]
+        extra = " ".join(x for x in (enhancer.status,
+                                     f"camera dropouts {health['dropouts']}" if health["dropouts"] else "")
+                         if x)
+        if extra:
+            hud_lines.append(extra)
+        hud(frame, hud_lines)
 
         if args.save:
             if writer is None:

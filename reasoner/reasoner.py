@@ -10,6 +10,7 @@ from pathlib import Path
 import yaml
 
 from reasoner.baseline import BaselineModel
+from reasoner.feedback import FeedbackTuner
 from reasoner.risk import Alert, RiskScorer, observability
 from reasoner.rules.engine import Event, RuleEngine, load_rules
 from reasoner.sag import SeatAttentionGraph
@@ -57,6 +58,8 @@ class Reasoner:
         self.risk = RiskScorer(**cfg["risk"])
         self.sag = SeatAttentionGraph(seat_positions, cfg.get("sag")) if seat_positions else None
         self.transfer = TransferDetector(seat_positions, cfg.get("transfer"))
+        fcfg = dict(cfg.get("feedback") or {})
+        self.feedback = FeedbackTuner(fcfg.pop("file", None), fcfg)
         tcfg = dict(cfg.get("temporal") or {})
         self.temporal = TemporalLayer(tcfg.pop("model", None), tcfg)
         self.pending: dict[str, list[Event]] = defaultdict(list)  # SAG events waiting for that seat's row
@@ -87,6 +90,7 @@ class Reasoner:
             if any(e.rule_id in RELATIONAL_GLANCE for e in events):
                 # the SAG event explains the same glances, with the neighbour named: keep only it
                 events = [e for e in events if e.rule_id != "SIDE_GLANCE_REPEAT"]
+            events = self.feedback.apply(events)                # P9: what the invigilator has taught us
             events = self.temporal.apply(row["seat"], events)   # P7: strengthen or damp, never create
             note = self.temporal.note(t, row["seat"])           # weight 0: a review note, not an alert
             if note is not None:

@@ -51,6 +51,14 @@ transfer:                     # object passed from one seat's hand to a neighbou
   cooldown_s: 120
   weight: 0.70
 
+feedback:                     # P9: confirm/dismiss on the dashboard tunes rule weights
+  enabled: true
+  file: outputs/rule_tuning.json   # auditable; delete it to undo all recalibration
+  min_feedback: 3             # verdicts for one rule before its weight moves at all
+  low: 0.4                    # feedback can damp a rule, never silence it
+  high: 1.3
+  prior: 4.0                  # smoothing, so early verdicts move the weight gently
+
 temporal:                     # P7 learned layer (spec §9.3). NEVER alerts on its own: it only
   enabled: false              # scales the weight of events the rules already produced.
   model: models/temporal.pt   # trained by scripts/train_temporal.py on NORMAL behaviour only

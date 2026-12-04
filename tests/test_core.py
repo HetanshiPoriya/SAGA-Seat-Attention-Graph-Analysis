@@ -24,6 +24,8 @@ from ml.eval.injection_eval import run  # noqa: E402
 from ml.injection import inject  # noqa: E402
 from ml.injection.session import synthetic_session  # noqa: E402
 from reasoner.baseline import CONTEXT_NAMES  # noqa: E402
+from reasoner.feedback import FeedbackTuner  # noqa: E402
+from reasoner.rules.engine import Event  # noqa: E402
 from reasoner.rules.safe_expr import RuleSyntaxError, compile_condition  # noqa: E402
 from reasoner.store import Store  # noqa: E402
 from reasoner.transfer import TransferDetector  # noqa: E402
@@ -335,3 +337,140 @@ def test_dashboard_serves_the_clip_and_logs_every_view(tmp_path):
     store.mark_clips_deleted([str(path)])
     assert client.get("/api/clips/c1").status_code == 404   # retention removed it: no longer served
     store.close()
+
+
+# ------------------------------------------------------------------ P9: feedback recalibration
+def test_feedback_needs_evidence_then_damps_but_never_silences(tmp_path):
+    t = FeedbackTuner(tmp_path / "tune.json")
+    assert t.record(["LONG_SIDE_LOOK"], "dismiss") == {}       # one opinion is not a pattern
+    assert t.multiplier("LONG_SIDE_LOOK") == 1.0
+    t.record(["LONG_SIDE_LOOK"], "dismiss")
+    t.record(["LONG_SIDE_LOOK"], "dismiss")
+    after3 = t.multiplier("LONG_SIDE_LOOK")
+    assert 0.4 < after3 < 1.0                                   # moved, gently
+    for _ in range(30):
+        t.record(["LONG_SIDE_LOOK"], "dismiss")
+    assert t.multiplier("LONG_SIDE_LOOK") == 0.4                # floor: tuned down, never off
+    for _ in range(30):
+        t.record(["CHIT_TRANSFER"], "confirm")
+    assert t.multiplier("CHIT_TRANSFER") == 1.3                 # ceiling
+
+
+def test_feedback_survives_restart_and_can_be_undone(tmp_path):
+    path = tmp_path / "tune.json"
+    t = FeedbackTuner(path)
+    for _ in range(4):
+        t.record(["HAND_NEAR_FACE"], "dismiss")
+    m = t.multiplier("HAND_NEAR_FACE")
+    assert FeedbackTuner(path).multiplier("HAND_NEAR_FACE") == m   # reloaded from disk
+    t.reset("HAND_NEAR_FACE")
+    assert FeedbackTuner(path).multiplier("HAND_NEAR_FACE") == 1.0  # and undoable
+
+
+def test_feedback_scales_rule_events_only_where_taught(tmp_path):
+    t = FeedbackTuner(tmp_path / "tune.json")
+    for _ in range(4):
+        t.record(["LONG_SIDE_LOOK"], "dismiss")
+    events = [Event("LONG_SIDE_LOOK", "A1", 1.0, 0.0, 1.0, 0.40, 1.0, "m"),
+              Event("CHIT_TRANSFER", "A1", 1.0, 0.0, 1.0, 0.70, 1.0, "m"),
+              Event("ATTENTION_HUB", "A1", 1.0, 0.0, 1.0, 0.0, 1.0, "info")]
+    t.apply(events)
+    assert events[0].weight < 0.40        # taught rule is damped
+    assert events[1].weight == 0.70       # untouched rule is unchanged
+    assert events[2].weight == 0.0        # informational events stay at zero
+
+
+def test_dismissing_an_alert_through_the_api_moves_the_rule_weight(tmp_path):
+    """The dashboard tells the invigilator their feedback recalibrates the rules. It must."""
+    from fastapi.testclient import TestClient
+
+    from api.app import create_app
+    from api.live import LiveState
+    from reasoner.reasoner import Reasoner
+    from reasoner.risk import Alert
+
+    reasoner = Reasoner(calib_s=5, overrides={"feedback": {"file": str(tmp_path / "tune.json")}})
+    state = LiveState("t", "test", "test")
+    state.reasoner = reasoner
+    client = TestClient(create_app(state))
+
+    for i in range(3):
+        a = Alert("A1", "amber", 0.5, 0.9, float(i), ["Looked ... continuously for 11s"],
+                  [], ["LONG_SIDE_LOOK"])
+        state.alerts.appendleft({"id": a.id, "seat": a.seat, "level": a.level, "risk": a.risk,
+                                 "obs": a.observability, "t": a.t, "reasons": a.reasons,
+                                 "related": a.related, "rules": a.rules, "verdict": None,
+                                 "wall": 0.0, "clip": None})
+        assert client.post(f"/api/alerts/{a.id}/feedback", json={"verdict": "dismiss"}).status_code == 200
+
+    assert reasoner.feedback.multiplier("LONG_SIDE_LOOK") < 1.0
+    tuning = client.get("/api/state").json()["tuning"]
+    row = next(r for r in tuning if r["rule"] == "LONG_SIDE_LOOK")
+    assert row["dismissed"] == 3 and row["multiplier"] < 1.0
+
+
+# ------------------------------------------------------------------ P8: robustness
+class _FlakyCapture:
+    """A camera that returns frames, then stops for a while, then comes back."""
+
+    def __init__(self, fail_from=3, fail_until=8):
+        self.n, self.fail_from, self.fail_until = 0, fail_from, fail_until
+        self.released = 0
+
+    def read(self):
+        self.n += 1
+        if self.fail_from <= self.n < self.fail_until:
+            return False, None
+        return True, np.zeros((16, 16, 3), np.uint8)
+
+    def get(self, *_):
+        return 30.0
+
+    def release(self):
+        self.released += 1
+
+
+def test_a_camera_hiccup_does_not_end_the_session(monkeypatch):
+    from edge.ingest import source as source_mod
+
+    cap = _FlakyCapture(fail_from=3, fail_until=6)
+    monkeypatch.setattr(source_mod, "open_source", lambda src: cap)
+    fs = source_mod.FrameSource("0", max_gap_s=5.0, reopen_after_s=10.0, retry_sleep_s=0.001)
+    got = [fs.read()[0] for _ in range(8)]
+    assert all(got), "a live camera dropping frames must not end the run"
+    assert fs.dropouts == 1 and fs.lost_s >= 0.0
+
+
+def test_a_camera_that_never_returns_eventually_stops(monkeypatch):
+    from edge.ingest import source as source_mod
+
+    cap = _FlakyCapture(fail_from=1, fail_until=10**9)
+    monkeypatch.setattr(source_mod, "open_source", lambda src: cap)
+    fs = source_mod.FrameSource("0", max_gap_s=0.3, reopen_after_s=0.1, retry_sleep_s=0.01)
+    assert fs.read() == (False, None)
+    assert fs.reopens >= 1, "it should have tried reopening the device before giving up"
+
+
+def test_a_video_file_that_ends_just_ends(monkeypatch):
+    from edge.ingest import source as source_mod
+
+    cap = _FlakyCapture(fail_from=2, fail_until=10**9)
+    monkeypatch.setattr(source_mod, "open_source", lambda src: cap)
+    fs = source_mod.FrameSource("clip.mp4")
+    assert fs.read()[0] is True
+    assert fs.read() == (False, None)      # no retrying: a finished file is finished
+    assert fs.dropouts == 0
+
+
+def test_enhancer_only_fires_when_the_room_is_dim():
+    from edge.ingest.enhance import Enhancer
+
+    bright = np.full((120, 160, 3), 200, np.uint8)
+    dark = np.full((120, 160, 3), 40, np.uint8)
+    auto = Enhancer("auto")
+    auto(bright)
+    assert not auto.active
+    auto.n = 0                                   # force a brightness check
+    auto(dark)
+    assert auto.active
+    assert Enhancer("off")(dark) is dark         # off means untouched, not "cheap"

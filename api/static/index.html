@@ -49,6 +49,11 @@
   button:hover { border-color: var(--accent); }
   .verdict { font-size: 12.5px; color: var(--muted); }
   .clip { width: 100%; max-height: 220px; border-radius: 8px; background: #000; margin-bottom: 6px; }
+  table.tune { width: 100%; border-collapse: collapse; font-size: 13px; }
+  table.tune th { text-align: left; color: var(--muted); font-weight: 600; padding: 2px 4px; }
+  table.tune td { padding: 2px 4px; border-top: 1px solid var(--line); }
+  table.tune td.down { color: var(--amber); font-weight: 700; }
+  table.tune td.up { color: var(--green); font-weight: 700; }
   .chip { display: inline-block; padding: 1px 8px; border-radius: 999px; background: var(--chip); margin-right: 4px;
           cursor: pointer; font-size: 12.5px; }
   .empty { color: var(--muted); padding: 8px 0; }
@@ -104,8 +109,10 @@
     <h2>Observed behaviour — for review</h2>
     <div id="alerts"><div class="empty">No alerts yet.</div></div>
     <div class="note">Alerts describe what the camera observed. They are not verdicts — the invigilator decides.
-      Feedback (confirm / dismiss / unsure) is stored to recalibrate the rules.</div>
+      Feedback (confirm / dismiss / unsure) recalibrates the rule weights — see below.</div>
   </section>
+
+  <div id="tuning"></div>
 </main>
 
 <script>
@@ -172,6 +179,20 @@ function drawMap() {
   }
 }
 
+function drawTuning() {
+  const box = document.getElementById("tuning");
+  const rows = (state.tuning || []).filter(r => r.multiplier !== 1 || r.confirmed || r.dismissed);
+  if (!rows.length) { box.innerHTML = ""; return; }
+  box.innerHTML = `<div class="card"><h2>RULE TUNING — FROM YOUR FEEDBACK</h2>
+    <table class="tune"><tr><th>rule</th><th>confirmed</th><th>dismissed</th><th>weight</th></tr>
+    ${rows.map(r => `<tr><td>${esc(r.rule)}</td><td>${r.confirmed}</td><td>${r.dismissed}</td>
+      <td class="${r.multiplier < 1 ? "down" : r.multiplier > 1 ? "up" : ""}">×${r.multiplier}${
+        r.pending ? ` <span class="muted">(${r.pending} more to adjust)</span>` : ""}</td></tr>`).join("")}
+    </table>
+    <div class="muted" style="margin-top:6px">Dismissals reduce a rule's weight, confirmations
+    restore it. Bounded to ×0.4–×1.3: feedback tunes a rule, it can never switch one off.</div></div>`;
+}
+
 function drawAlerts() {
   const box = document.getElementById("alerts");
   if (!state.alerts.length) { box.innerHTML = '<div class="empty">No alerts yet.</div>'; return; }
@@ -183,7 +204,9 @@ function drawAlerts() {
       ${a.related.length ? `<div style="margin-bottom:8px">Related seats: ${a.related.map(r => `<span class="chip" data-seat="${esc(r)}">${esc(r)}</span>`).join("")}</div>` : ""}
       ${a.clip ? `<video class="clip" src="${esc(a.clip.url)}" controls preload="none" playsinline></video>
         <div class="muted" style="margin:-4px 0 8px">${a.clip.duration}s · faces masked · skeleton overlay · viewing is logged</div>` : ""}
-      ${a.verdict ? `<div class="verdict">Your feedback: <b>${esc(a.verdict)}</b></div>` : `
+      ${a.verdict ? `<div class="verdict">Your feedback: <b>${esc(a.verdict)}</b>${
+          a.tuned ? ` · adjusted ${Object.entries(a.tuned).map(([r, m]) => `${esc(r)} ×${m}`).join(", ")}` : ""
+        }</div>` : `
       <div class="btns">
         <button data-id="${a.id}" data-v="confirm">Confirm</button>
         <button data-id="${a.id}" data-v="dismiss">Dismiss</button>
@@ -242,7 +265,7 @@ function render() {
   drawHeader();
   drawMap();
   const key = state.alerts.map(a => a.id + (a.verdict || "")).join();
-  if (key !== alertsKey) { alertsKey = key; drawAlerts(); }  // only when alerts change: keeps buttons clickable
+  if (key !== alertsKey) { alertsKey = key; drawAlerts(); drawTuning(); }  // only when alerts change: keeps buttons clickable
 }
 
 function connect() {

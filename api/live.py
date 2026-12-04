@@ -27,6 +27,7 @@ class LiveState:
         self.events: deque[dict] = deque(maxlen=100)
         self.edges: list[dict] = []
         self.transfers: list[dict] = []   # objects passed between seats in the last 2 min (P5)
+        self.tuning: list[dict] = []      # per-rule weight adjustment from feedback (P9)
         self.health = {"fps": None, "frames": 0, "people": 0, "t": 0.0, "updated": None}
         self.status = {"phase": "starting", "calib_left_s": None}
         self.version = 0
@@ -42,7 +43,8 @@ class LiveState:
                           for s in seats}
             self.version += 1
 
-    def update(self, t: float, reasoner, rows: list[dict], out=None, fps: float | None = None, people: int = 0):
+    def update(self, t: float, reasoner, rows: list[dict], out=None, fps: float | None = None,
+               people: int = 0, camera: dict | None = None):
         with self.lock:
             self.reasoner = reasoner
             seen = {r["seat"]: r for r in rows}
@@ -80,10 +82,10 @@ class LiveState:
                 for a in out.alerts:
                     self.alerts.appendleft({"id": a.id, "seat": a.seat, "level": a.level, "risk": a.risk,
                                             "obs": a.observability, "t": round(a.t, 1), "reasons": a.reasons,
-                                            "related": a.related, "verdict": None, "wall": time.time(),
-                                            "clip": None})
+                                            "related": a.related, "rules": list(getattr(a, "rules", [])),
+                                            "verdict": None, "wall": time.time(), "clip": None})
             self.health = {"fps": _num(fps, 1), "frames": self.health["frames"] + 1, "people": people,
-                           "t": round(t, 1), "updated": time.time()}
+                           "t": round(t, 1), "updated": time.time(), **(camera or {})}
             self.version += 1
 
     # ------------------------------------------------------------- reader side
@@ -91,7 +93,7 @@ class LiveState:
         with self.lock:
             return {"meta": self.meta, "status": self.status, "health": self.health, "version": self.version,
                     "layout": self.layout, "seats": self.seats, "edges": self.edges,
-                    "transfers": self.transfers,
+                    "transfers": self.transfers, "tuning": self.tuning,
                     "alerts": list(self.alerts)[:50], "events": list(self.events)[:20]}
 
     def seat_timeline(self, seat: str) -> dict:
@@ -125,6 +127,12 @@ class LiveState:
             if hit is None:
                 return False
             hit["verdict"] = verdict
+            # P9: teach the rules that produced this alert (bounded; see reasoner/feedback.py)
+            changed = {}
+            if self.reasoner is not None:
+                changed = self.reasoner.feedback.record(hit.get("rules", []), verdict, alert_id)
+                self.tuning = self.reasoner.feedback.table()
+            hit["tuned"] = {k: v for k, v in changed.items()} or None
             self.version += 1
         if self.store is not None:
             self.store.add_feedback(alert_id, verdict, note)
