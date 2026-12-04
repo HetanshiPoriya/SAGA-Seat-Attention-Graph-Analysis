@@ -8,6 +8,11 @@ data/
 *.jpeg
 *.png
 
+# ...except the README's own images, which must travel with the repo
+!docs/*.png
+!docs/*.gif
+!docs/**/*.png
+
 # Python
 venv/
 .venv/

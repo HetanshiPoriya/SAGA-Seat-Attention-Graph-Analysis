@@ -120,6 +120,9 @@ def main():
     ap.add_argument("--evidence-sample-at", type=float, metavar="SECONDS",
                     help="cut one clip at this session time whether or not an alert fires — to check "
                          "what evidence clips look like (faces masked, skeleton) before relying on them")
+    ap.add_argument("--blur-video", action="store_true",
+                    help="mask every face in the frame before anything is drawn, shown or saved — "
+                         "use for footage you will share (README, slides, a projector)")
     ap.add_argument("--no-blur", action="store_true",
                     help="DEBUG ONLY: write clips with faces visible. Never for anything shared.")
     ap.add_argument("--reason", action="store_true", help="P2: baseline + rules + risk, live")
@@ -200,6 +203,9 @@ def main():
         t0 = time.perf_counter()
         t_now = (t0 - t_start) if live else n / src_fps
         people = tracker(frame)
+        if args.blur_video:   # pose has already run on the clean frame; everything after this is masked
+            from edge.evidence.privacy import blur_faces
+            blur_faces(frame, people)
         if clip_buffer is not None:
             clip_buffer.add(t_now, frame, people)   # clean frame + keypoints; overlays come later
         if detector is not None and n % max(args.obj_every, 1) == 0:

@@ -252,6 +252,9 @@ function connect() {
   ws.onclose = () => { document.getElementById("conn").className = "dot"; document.getElementById("connText").textContent = "reconnecting…";
                        setTimeout(connect, 1500); };
 }
+// ?seat=C2 opens straight to that seat's timeline — shareable, and it lets a screenshot show one
+const wanted = new URLSearchParams(location.search).get("seat");
+if (wanted) selected = wanted;
 connect();
 setInterval(loadTimeline, 1500);
 </script>
