@@ -35,6 +35,8 @@ DEFAULTS = {
     "note_surprise": 1.6,     # emit the informational "unusual pattern" note above this
     "note_cooldown_s": 300.0,
     "min_frames": WINDOW + 1,
+    "score_every": 5,         # a 2 s window barely changes in 0.2 s, and scoring every frame costs
+                              # 10-20x the whole rule stack (measured). 5 = score at ~2 Hz.
 }
 
 
@@ -47,6 +49,7 @@ class TemporalLayer:
         self.history: dict[str, list[tuple[float, float]]] = defaultdict(list)
         self.last_note: dict[str, float] = {}
         self.counts = {"damped": 0, "boosted": 0, "unchanged": 0}
+        self.seen: dict[str, int] = defaultdict(int)
 
     @property
     def active(self) -> bool:
@@ -57,7 +60,8 @@ class TemporalLayer:
         if not self.active:
             return
         self.buf[seat].append(vector(ctx))
-        if len(self.buf[seat]) == WINDOW:
+        self.seen[seat] += 1
+        if len(self.buf[seat]) == WINDOW and self.seen[seat] % max(1, int(self.c["score_every"])) == 0:
             s = float(self.scorer.score(np.stack(self.buf[seat])[None])[0])
             self.surprise[seat] = s
             self.history[seat].append((t, s))

@@ -25,6 +25,7 @@ outputs/
 runs/
 models/*.pt
 *.pt
+*.ckpt          # training checkpoints
 *.db
 *.sqlite
 *.sqlite3
