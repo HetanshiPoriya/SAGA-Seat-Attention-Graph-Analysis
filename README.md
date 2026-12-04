@@ -1,6 +1,124 @@
 # SAGA — Seat Attention Graph Analysis
 
-Privacy-first, relation-aware AI invigilation. Full design: [SAGA_PROJECT_SPEC.md](SAGA_PROJECT_SPEC.md).
+**Exam-hall monitoring that models *who looks at whom*, not just who moves — and never stores a face.**
+
+Most cheating-detection work classifies each student in isolation: *is this person turning their
+head too much?* But offline exam misconduct is **relational** — you copy *from someone*, signal *to
+someone*, pass a chit *to someone*. SAGA treats the hall as a graph of seats, projects each
+student's head direction onto the seat plan, and builds a live **Seat Attention Graph**:
+
+> "B4 looked toward B3's desk 4× (avg 1.2 s) in 2 minutes; B3 is not reciprocating."
+
+Identity is the seat label. No face recognition, no biometric templates, and the only video that
+reaches disk is a short evidence clip with every face mosaiced.
+
+![Invigilator dashboard](docs/dashboard.png)
+
+*Live dashboard: hall map with attention arrows, a chit transfer detected between C2 and C3, and
+alert cards that state their reasons and name the related seat. Every alert can be confirmed,
+dismissed or marked unsure, and that feedback is stored.*
+
+![Perception layer](docs/perception.gif)
+
+*Pose → tracking → seat locking → per-seat head angle, on CPU. **Faces are masked in the frame
+itself** (`--blur-video`), using the same code path as the evidence clips — the pose model reads the
+clean frame, everything displayed or saved is already anonymised.*
+
+---
+
+## What it does
+
+| layer | what happens |
+|---|---|
+| **Perception** | YOLO11n-pose + BoT-SORT → 17 keypoints per student; geometric head yaw/pitch from the ear/eye triangles (no separate gaze model) |
+| **Seats** | 4 clicked corners → homography → seat grid, or an automatic pseudo-map; a seat keeps its label through tracker ID switches |
+| **Baseline** | each seat's own median/MAD over the first minutes, then frozen so nobody can "train" the system by misbehaving later |
+| **Rules** | explainable YAML rules over baseline z-scores — every alert says *why*, in plain language |
+| **Seat Attention Graph** | desk-level glances become directed edges; one-way copying, mutual orientation, attention hubs |
+| **Objects** | phone / paper-chit detection tied to a *hand*, and objects that move between two seats |
+| **Evidence** | 30 s rolling RAM buffer; on an alert, a short clip with faces mosaiced and skeletons drawn |
+| **Learned layer** | a GRU trained only on normal behaviour; it can strengthen or damp a rule, never alert alone |
+
+## How it fits together
+
+```mermaid
+flowchart LR
+    CAM[Camera] --> POSE[YOLO11n-pose + BoT-SORT<br/>17 keypoints, track ids]
+    POSE --> SEAT[Seat locking<br/>homography or auto map]
+    POSE --> HEAD[Geometric head pose<br/>yaw / pitch from ear+eye triangles]
+    POSE --> OBJ[Object detector<br/>phone / chit near a wrist]
+    SEAT --> FEAT[Per-seat features]
+    HEAD --> FEAT
+    OBJ --> FEAT
+    FEAT --> BASE[Per-seat baseline<br/>median/MAD, then frozen]
+    BASE --> RULES[YAML rules<br/>explainable, sandboxed]
+    BASE --> SAG[Seat Attention Graph<br/>who looks at whom]
+    BASE --> GRU[GRU on 2 s windows<br/>trained on normal only]
+    RULES --> RISK[Risk score<br/>decay + observability]
+    SAG --> RISK
+    GRU -. scales weights, never alerts .-> RISK
+    RISK --> DASH[Dashboard<br/>hall map, reasons, feedback]
+    RISK --> EV[Evidence clip<br/>faces masked, audited]
+```
+
+Raw frames never leave the machine: only keypoints and features flow onward, and the single
+exception — a short evidence clip — is masked before it is written.
+
+## Results
+
+Measured by **behaviour injection**: known misconduct is injected into normal sessions at known
+times, so recall and false alarms can be counted exactly. Headline tier = synthetic class + real
+detector jitter sampled from 14 real clips.
+
+| metric | result |
+|---|---|
+| behaviours detected | **0.93** |
+| correct partner seat named (copying / collusion / chit pass) | **1.00** attribution, 0 reversed |
+| phone-in-lap, object-in-hand, chit-pass | **1.00** detected and alerted |
+| false alerts on students who did nothing | **0.63 / student-hour** |
+| object detector (fine-tuned YOLO11n) | phone AP@50 **0.81**, chit **0.64** |
+| throughput | ~5 FPS pose, ~3 FPS with objects, CPU-only laptop |
+
+**What these numbers are not.** No real exam footage has ever been through this system — the
+behaviour numbers come from injection into synthetic and stock-video tracks, and the detector is
+measured on its own dataset's test split. Two findings that went *against* the original design are
+documented rather than buried:
+
+- The hand-ROI object detection idea (crop around the wrists instead of the whole frame) **lost**
+  when measured: F1 0.41 vs 0.74 full-frame. It is marked unproven in the docs.
+- The first detector trained with `phone` and `chit` labels silently swapped, because the training
+  framework resolves a linked directory back to the original labels. It is caught now by a check
+  that fails loudly, and the corrected numbers are the ones above.
+
+See [docs/FINDINGS.md](docs/FINDINGS.md) for the full list, including how the face masking is
+verified (the obvious metric is the wrong one).
+
+## Try it
+
+```powershell
+python scripts\demo.py --check     # is this machine ready?
+python scripts\demo.py             # webcam + dashboard + clips, one command
+python scripts\dashboard.py --demo # no camera needed: scripted 15-seat class
+```
+
+Then open <http://127.0.0.1:8000>.
+
+## Credits and data
+
+- Classroom footage in the demo images: free stock clips from [Pexels](https://www.pexels.com)
+  (Pexels licence). Not redistributed in this repo.
+- The object detector is fine-tuned from a Roboflow Universe dataset, *Cheating Detection System
+  University Dataset 2* (CC BY 4.0). Datasets are not redistributed here; see
+  `scripts/train_objects.py` for the conversion and training steps.
+- Pretrained weights: Ultralytics YOLO11 (AGPL-3.0) — note that using Ultralytics weights has
+  licence implications for closed-source redistribution.
+
+## Stack
+
+Python · PyTorch · Ultralytics YOLO11 · OpenCV · FastAPI + WebSocket · SQLite · NumPy · pytest
+(33 tests). CPU-only throughout — no GPU required.
+
+---
 
 ## Setup (Windows, PowerShell, Python 3.13)
 
