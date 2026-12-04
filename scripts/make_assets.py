@@ -28,7 +28,8 @@ def edge() -> str | None:
     return next((p for p in EDGE if Path(p).exists()), None)
 
 
-def dashboard_png(port: int, speed: float, wait_until: float, out: Path, seat: str = "") -> bool:
+def dashboard_png(port: int, speed: float, wait_until: float, out: Path, seat: str = "",
+                  feedback: int = 0) -> bool:
     """Run the scripted demo class, wait until it has alerts, screenshot the live page."""
     exe = edge()
     if not exe:
@@ -56,10 +57,23 @@ def dashboard_png(port: int, speed: float, wait_until: float, out: Path, seat: s
             time.sleep(1.0)
         print(f"  demo at t={state.get('health', {}).get('t', 0):.0f}s, "
               f"{len(state.get('alerts', []))} alerts, {len(state.get('edges', []))} SAG edges")
+        # exercise the feedback loop so the screenshot shows rule tuning, not an empty panel
+        for alert in state.get("alerts", [])[:feedback]:
+            req = urllib.request.Request(
+                f"{url}/api/alerts/{alert['id']}/feedback",
+                data=json.dumps({"verdict": "dismiss"}).encode(),
+                headers={"Content-Type": "application/json"}, method="POST")
+            try:
+                urllib.request.urlopen(req, timeout=3).read()
+            except Exception as e:                             # noqa: BLE001
+                print(f"  feedback failed: {e}")
+        if feedback:
+            print(f"  dismissed {feedback} alert(s) to show recalibration")
+            time.sleep(2.0)
         out.parent.mkdir(parents=True, exist_ok=True)
         shot_url = f"{url}/?seat={seat}" if seat else url
         subprocess.run([exe, "--headless=new", "--disable-gpu", "--hide-scrollbars",
-                        f"--screenshot={out}", "--window-size=1500,1180", "--virtual-time-budget=9000",
+                        f"--screenshot={out}", "--window-size=1500,1320", "--virtual-time-budget=9000",
                         shot_url], check=False, capture_output=True, timeout=120)
     finally:
         proc.terminate()
@@ -113,6 +127,8 @@ def main():
     ap.add_argument("--speed", type=float, default=40.0)
     ap.add_argument("--until", type=float, default=320.0, help="demo seconds to reach before the shot")
     ap.add_argument("--seat", default="C2", help="seat whose timeline the screenshot shows")
+    ap.add_argument("--feedback", type=int, default=3,
+                    help="dismiss this many alerts first, so the rule-tuning panel has content")
     ap.add_argument("--video", help="annotated mp4 (default: newest outputs/seats_*.mp4)")
     ap.add_argument("--gif-start", type=float, default=2.0)
     ap.add_argument("--gif-seconds", type=float, default=5.0)
@@ -122,7 +138,8 @@ def main():
 
     if args.only != "gif":
         print("dashboard screenshot:")
-        dashboard_png(args.port, args.speed, args.until, DOCS / "dashboard.png", args.seat)
+        dashboard_png(args.port, args.speed, args.until, DOCS / "dashboard.png", args.seat,
+                      args.feedback)
     if args.only != "png":
         print("perception gif:")
         videos = sorted(OUTPUTS.glob("seats_*.mp4"), key=lambda p: p.stat().st_mtime, reverse=True)

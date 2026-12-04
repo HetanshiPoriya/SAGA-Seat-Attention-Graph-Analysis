@@ -4,6 +4,12 @@ Things measured during this project that changed a decision, plus the bugs that 
 scar tissue. Kept because a project where everything worked first time is a project that was not
 measured carefully.
 
+**The recurring lesson, learned three separate times below: a number that moves is not the same as
+the number that matters.** Face masking "failed" under variance, which a mosaic preserves by
+design. The temporal model "passed" on recall while quietly suppressing a quarter of the alerts.
+Low-light enhancement "lost 43 detections" that turned out to be phantoms. Each time the first
+metric was the convenient one, and each time it pointed the wrong way.
+
 ---
 
 ## 1. The hand-ROI idea lost, and is marked unproven
@@ -154,7 +160,33 @@ Two process notes, both mistakes worth keeping:
 Scoring every seat on every frame also cost 10-20x the entire rule stack; at ~2 Hz
 (`score_every: 5`) the measurement is unchanged and sessions run 5x faster.
 
-## 11. Known limitations, stated plainly
+## 11. Darkness does not hide students — it invents them
+
+The expectation behind low-light enhancement (P8) was that a dim room makes the pose model lose
+small and distant students, and that CLAHE would bring them back. Measured on real footage dimmed
+progressively, with the full-brightness detections as the reference:
+
+| brightness | real students found | phantom detections, plain | phantom, with CLAHE |
+|---|---|---|---|
+| x1.00 | 60/60 | +0 | +0 |
+| x0.50 | 60/60 | +0 | +0 |
+| x0.30 | 60/60 | **+14** | +0 |
+| x0.20 | 60/60 | **+15** | +0 |
+| x0.12 | 60/60 | **+17** | +3 |
+
+**Not one real student was lost, even at 12% brightness.** What darkness produces is *phantom
+people* conjured from sensor noise — and CLAHE removes 43 of the 46.
+
+That is worth keeping for reasons that are not cosmetic: the automatic seat-map builder would
+create seats for students who do not exist, the tracker churns ids between real and phantom
+detections, and the invigilator sees occupied seats in empty space.
+
+The first version of this measurement counted raw detections and concluded CLAHE **lost** 43 —
+the exact opposite — because more detections scored as better. The claim in the docs is now the
+one the data supports: CLAHE suppresses false detections in dim rooms; it does not recover lost
+students, because none were lost.
+
+## 12. Known limitations, stated plainly
 
 - **No real exam footage has been processed.** Every behaviour number comes from injection into
   synthetic sessions or stock-video tracks. The true false-alarm rate in a real hall is unknown.
