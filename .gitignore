@@ -25,7 +25,9 @@ outputs/
 runs/
 models/*.pt
 *.pt
-*.ckpt          # training checkpoints
+# training checkpoints (gitignore has no inline comments: the text after a pattern
+# becomes part of the pattern, so this one must sit on its own line)
+*.ckpt
 *.db
 *.sqlite
 *.sqlite3
